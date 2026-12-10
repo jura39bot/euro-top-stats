@@ -54,6 +54,14 @@ class ApiFootballClient:
         )
         resp.raise_for_status()
         data = resp.json()
+        errors = data.get("errors")
+        if errors:
+            msg = errors if isinstance(errors, str) else "; ".join(
+                f"{k}: {v}" for k, v in errors.items()
+            ) if isinstance(errors, dict) else str(errors)
+            if "rateLimit" in msg or "Too many requests" in msg:
+                raise RateLimitError(msg)
+            raise RuntimeError(f"API-Football: {msg}")
         time.sleep(0.3)  # Politesse
         return data
 
@@ -133,10 +141,19 @@ class ApiFootballClient:
     # ── Fixtures (résultats) ──────────────────────────────────────────────────
 
     def fetch_fixtures(self, league_id: int, season: int = SEASON,
-                       last: int | None = None) -> list[dict]:
-        """Récupère les résultats terminés."""
+                       last: int | None = None,
+                       date_from: str | None = None,
+                       date_to: str | None = None) -> list[dict]:
+        """Récupère les résultats terminés.
+
+        Le plan Free interdit le paramètre `last` : passer alors une plage
+        `date_from` / `date_to` (YYYY-MM-DD).
+        """
         params: dict = {"league": league_id, "season": season, "status": "FT"}
-        if last:
+        if date_from and date_to:
+            params["from"] = date_from
+            params["to"] = date_to
+        elif last:
             params["last"] = last
         data = self._get("/fixtures", params, league_id)
         rows = []

@@ -112,25 +112,53 @@ def collect_european(league_key: str) -> list[dict]:
     client = ApiFootballClient(db)
 
     try:
-        fixtures = client.fetch_fixtures(league.id, season=2024, last=10)
+        season_end = "2025-06-05"
+        season_start = "2025-04-15"
+        fixtures = client.fetch_fixtures(
+            league.id, season=2024,
+            date_from=season_start, date_to=season_end,
+        )
     except RateLimitError as e:
         logger.error(f"  Quota API atteint : {e}")
         return []
     except Exception as e:
         logger.error(f"  Erreur API-Football [{league.name}]: {e}")
         return []
-    finally:
-        client.close()
-        db.close()
 
     if not fixtures:
         logger.warning(f"  Aucun match trouvé pour {league.name}")
+        client.close()
+        db.close()
         return []
 
     # Grouper par date et prendre les plus récents
     last_date = max(f["match_date"] for f in fixtures if f.get("match_date"))
-    cutoff = last_date - timedelta(days=5)
+    cutoff = last_date - timedelta(days=30)
     recent = [f for f in fixtures if f.get("match_date") and f["match_date"] >= cutoff]
+
+    # Enrichissement xG (1 requête API par match).
+    # Plan free : ~10 requêtes/minute → throttling + retry sur 429.
+    for f in recent:
+        if not f.get("id"):
+            continue
+        for attempt in (1, 2):
+            try:
+                hx, ax, _, _ = client.fetch_fixture_stats(
+                    f["id"], league.id, f["home_team"], f["away_team"], season=2024
+                )
+                f["home_xg"], f["away_xg"] = hx, ax
+                break
+            except Exception as e:  # xG optionnel : on ne bloque pas la collecte
+                if "429" in str(e) and attempt == 1:
+                    logger.info("  Quota/minute atteint — pause 65 s puis retry")
+                    time.sleep(65)
+                    continue
+                logger.warning(f"  xG indisponible pour fixture {f['id']}: {e}")
+                break
+        time.sleep(6.5)
+
+    client.close()
+    db.close()
 
     logger.info(f"  → {len(recent)} matchs | dernière journée autour du {last_date}")
     logger.warning(f"  ⚠️  Données saison 2024-2025 (plan free bloqué sur saison courante)")
